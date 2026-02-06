@@ -1,0 +1,29 @@
+# Go build artifacts
+*.exe
+*.exe~
+*.dll
+*.so
+*.dylib
+*.test
+*.out
+
+# Local binaries (project-specific)
+/localhost-killer
+/localhost-moniter
+
+# Optional build/output directories
+/bin/
+/dist/
+
+# Go workspace files (optional)
+go.work
+go.work.sum
+
+# macOS / Finder
+.DS_Store
+
+# IDE / editor settings
+.vscode/
+.idea/
+.cursor/
+
