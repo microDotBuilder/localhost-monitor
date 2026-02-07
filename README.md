@@ -35,10 +35,17 @@ go build -o localhost-killer
 ## Keys
 
 - `↑/↓` or `k/j`: move selection
-- `r`: refresh now (it also auto-refreshes every ~2s when not confirming)
+- `r`: refresh now (it also auto-refreshes every ~2s when not confirming or filtering)
+- `/`: enter filter mode (type to filter by port/command/pid/address/cmdline, `enter`/`esc` to exit)
+- `c`: clear filter
+- `l`: toggle loopback-only (show only `127.0.0.1` / `::1` binds)
+- `space`: mark/unmark selected
+- `x`: clear all marks
 - `enter`: kill selected (SIGTERM) with confirmation (`y`/`n`/`esc`)
 - `f`: force kill selected (SIGKILL) with confirmation (`y`/`n`/`esc`)
-- `a`: kill all (safe) with confirmation (`y`/`n`/`esc`)
+- `m`: kill marked (SIGTERM) with confirmation (`y`/`n`/`esc`)
+- `M`: force kill marked (SIGKILL) with confirmation (`y`/`n`/`esc`)
+- `a`: kill all shown (safe) with confirmation (`y`/`n`/`esc`)
 - `o`: open selected in browser (`http://localhost:<port>`) (best-effort)
 - `?`: toggle help
 - `q` / `ctrl+c`: quit
