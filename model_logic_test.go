@@ -95,4 +95,3 @@ func TestConfirmForSelected_SIGKILL(t *testing.T) {
 		t.Fatalf("unexpected action: %v", c.action)
 	}
 }
-

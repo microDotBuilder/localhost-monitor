@@ -57,4 +57,3 @@ func TestIntegration_ScanCmd_FindsLoopbackListener(t *testing.T) {
 		t.Fatalf("did not find loopback listener for pid=%d port=%d; last err=%v, last listeners=%d", pid, port, last.err, len(last.listeners))
 	}
 }
-

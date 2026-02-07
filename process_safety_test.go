@@ -43,4 +43,3 @@ func TestOpenCmd_InvalidPortsFailFast(t *testing.T) {
 		}
 	}
 }
-

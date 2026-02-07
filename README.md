@@ -58,4 +58,3 @@ go build -o localhost-killer
 - Excludes specific non-loopback binds (e.g. `192.168.x.y:<port>`), because those are not guaranteed to accept connections on `localhost`.
 - No privileged operations; only processes owned by the current user are displayed/managed.
 - Kill actions re-validate safety at kill-time (still owned by you, not denylisted, and still listening on the selected port).
-
