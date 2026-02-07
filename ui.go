@@ -55,6 +55,7 @@ func listenerColumns(width int) []table.Column {
 	if width <= 0 {
 		width = 100
 	}
+	selW := 3
 	portW := 6
 	cmdW := 14
 	pidW := 7
@@ -62,12 +63,13 @@ func listenerColumns(width int) []table.Column {
 	// cmdline gets the rest.
 	minCmdline := 20
 
-	remaining := width - (portW + cmdW + pidW + addrW) - 10
+	remaining := width - (selW + portW + cmdW + pidW + addrW) - 10
 	if remaining < minCmdline {
 		remaining = minCmdline
 	}
 
 	return []table.Column{
+		{Title: "Sel", Width: selW},
 		{Title: "Port", Width: portW},
 		{Title: "Command", Width: cmdW},
 		{Title: "PID", Width: pidW},
@@ -104,12 +106,38 @@ func renderHeader(m model) string {
 	if !m.lastRefresh.IsZero() {
 		last = m.lastRefresh.Format("15:04:05")
 	}
-	count := len(m.listeners)
+	total := len(m.listenersAll)
+	shown := len(m.listenersView)
 
-	left := appTitleStyle.Render("localhost-killer")
-	right := fmt.Sprintf("Last refresh: %s   Servers: %d", last, count)
-	line := joinLeftRight(m.width, left, right)
-	return headerStyle.Render(line)
+	countStr := fmt.Sprintf("%d", shown)
+	if m.loopbackOnly || strings.TrimSpace(m.filterQuery) != "" {
+		countStr = fmt.Sprintf("%d/%d", shown, total)
+	}
+
+	left1 := appTitleStyle.Render("localhost-killer")
+	right1 := fmt.Sprintf("Last refresh: %s   Servers: %s", last, countStr)
+	line1 := joinLeftRight(m.width, left1, right1)
+
+	loopStr := "off"
+	if m.loopbackOnly {
+		loopStr = "on"
+	}
+	left2 := fmt.Sprintf("LoopbackOnly: %s   Marked: %d", loopStr, len(m.marked))
+
+	filterStr := "—"
+	if q := strings.TrimSpace(m.filterQuery); q != "" {
+		filterStr = q
+	}
+	if m.filterActive {
+		if strings.TrimSpace(m.filterQuery) == "" {
+			filterStr = "<type to filter>"
+		}
+		filterStr += " (editing)"
+	}
+	right2 := fmt.Sprintf("Filter: %s", filterStr)
+	line2 := joinLeftRight(m.width, left2, right2)
+
+	return headerStyle.Render(line1 + "\n" + line2)
 }
 
 func renderStatus(m model) string {

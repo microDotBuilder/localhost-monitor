@@ -15,7 +15,9 @@ import (
 	"github.com/charmbracelet/bubbles/help"
 	"github.com/charmbracelet/bubbles/key"
 	"github.com/charmbracelet/bubbles/table"
+	"github.com/charmbracelet/bubbles/textinput"
 	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/lipgloss"
 )
 
 type model struct {
@@ -29,7 +31,15 @@ type model struct {
 	help  help.Model
 	keys  keyMap
 
-	listeners    []Listener
+	listenersAll  []Listener
+	listenersView []Listener
+
+	loopbackOnly bool
+	filterQuery  string
+	filterInput  textinput.Model
+	filterActive bool
+	marked       map[string]struct{}
+
 	lastRefresh  time.Time
 	refreshing   bool
 	scanInFlight bool
@@ -52,6 +62,8 @@ const (
 	confirmNone confirmAction = iota
 	confirmKillSelected
 	confirmForceKillSelected
+	confirmKillMarked
+	confirmForceKillMarked
 	confirmKillAll
 )
 
@@ -70,6 +82,11 @@ func newModel() (model, error) {
 		return model{}, err
 	}
 
+	ti := textinput.New()
+	ti.Prompt = ""
+	ti.Placeholder = "type to filter…"
+	ti.CharLimit = 200
+
 	m := model{
 		currentUser:  u.Username,
 		denylist:     defaultDenylist(),
@@ -77,6 +94,8 @@ func newModel() (model, error) {
 		help:         help.New(),
 		cmdlineCache: map[int]cmdlineCacheEntry{},
 		psPending:    map[int]struct{}{},
+		filterInput:  ti,
+		marked:       map[string]struct{}{},
 		refreshing:   true,
 		scanInFlight: true,
 	}
@@ -105,7 +124,7 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case tickMsg:
 		// Always re-arm tick, but don't auto-refresh while a confirmation modal is active.
-		if m.confirm.active || m.scanInFlight {
+		if m.confirm.active || m.filterActive || m.scanInFlight {
 			return m, tickCmd()
 		}
 		m.scanInFlight = true
@@ -124,11 +143,11 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		// Preserve selection by (pid,port) when possible.
 		prevKey := m.selectedListenerKey()
 
-		m.listeners = msg.listeners
-		m.rebuildTableRows()
-		m.restoreSelection(prevKey)
+		m.listenersAll = msg.listeners
+		m.pruneMarks()
+		m.applyViewFilters(prevKey)
 		if m.statusMsg == "" || m.statusMsg == "Refreshing…" {
-			m.setStatus(fmt.Sprintf("Found %d listener(s).", len(m.listeners)), false)
+			m.setStatus(fmt.Sprintf("Found %d listener(s).", len(m.listenersAll)), false)
 		}
 
 		// Enrich cmdlines best-effort (cached).
@@ -146,7 +165,8 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			// Cache failures too so refresh doesn't hammer ps constantly.
 			m.cmdlineCache[msg.pid] = cmdlineCacheEntry{cmdline: "", ok: false}
 		}
-		m.rebuildTableRows()
+		prevKey := m.selectedListenerKey()
+		m.applyViewFilters(prevKey)
 		return m, nil
 
 	case killResultMsg:
@@ -211,6 +231,35 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 		}
 
+		// Filter input mode keys.
+		if m.filterActive {
+			switch msg.String() {
+			case "esc", "enter":
+				m.filterActive = false
+				m.filterInput.Blur()
+				if strings.TrimSpace(m.filterQuery) == "" {
+					m.setStatus("Filter cleared.", false)
+				} else {
+					m.setStatus("Filter applied.", false)
+				}
+				return m, nil
+			case "ctrl+c":
+				return m, tea.Quit
+			default:
+				prevKey := m.selectedListenerKey()
+				var cmd tea.Cmd
+				m.filterInput, cmd = m.filterInput.Update(msg)
+				m.filterQuery = m.filterInput.Value()
+				m.applyViewFilters(prevKey)
+				q := strings.TrimSpace(m.filterQuery)
+				if q == "" {
+					q = "—"
+				}
+				m.setStatus(fmt.Sprintf("Filter: %s   (enter/esc to exit)", q), false)
+				return m, cmd
+			}
+		}
+
 		switch {
 		case key.Matches(msg, m.keys.Quit):
 			return m, tea.Quit
@@ -224,6 +273,83 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.scanInFlight = true
 			m.setStatus("Refreshing…", false)
 			return m, scanCmd(m.currentUser, m.denylist)
+
+		case key.Matches(msg, m.keys.Filter):
+			m.filterActive = true
+			m.filterInput.SetValue(m.filterQuery)
+			m.filterInput.Focus()
+			m.setStatus("Filter mode: type to filter, enter/esc to exit (ctrl+c to quit)", false)
+			return m, nil
+
+		case key.Matches(msg, m.keys.ClearFilter):
+			if strings.TrimSpace(m.filterQuery) == "" {
+				m.setStatus("Filter already empty.", false)
+				return m, nil
+			}
+			prevKey := m.selectedListenerKey()
+			m.filterQuery = ""
+			m.filterInput.SetValue("")
+			m.applyViewFilters(prevKey)
+			m.setStatus("Filter cleared.", false)
+			return m, nil
+
+		case key.Matches(msg, m.keys.LoopbackOnly):
+			prevKey := m.selectedListenerKey()
+			m.loopbackOnly = !m.loopbackOnly
+			m.applyViewFilters(prevKey)
+			if m.loopbackOnly {
+				m.setStatus("Loopback-only filter: ON", false)
+			} else {
+				m.setStatus("Loopback-only filter: OFF", false)
+			}
+			return m, nil
+
+		case key.Matches(msg, m.keys.Mark):
+			l, ok := m.selectedListener()
+			if !ok {
+				m.setStatus("No selection.", true)
+				return m, nil
+			}
+			k := l.Key()
+			if m.isMarked(k) {
+				delete(m.marked, k)
+				m.setStatus(fmt.Sprintf("Unmarked port %d (pid %d).", l.Port, l.PID), false)
+			} else {
+				m.marked[k] = struct{}{}
+				m.setStatus(fmt.Sprintf("Marked port %d (pid %d).", l.Port, l.PID), false)
+			}
+			m.rebuildTableRows()
+			return m, nil
+
+		case key.Matches(msg, m.keys.ClearMarks):
+			if len(m.marked) == 0 {
+				m.setStatus("No marks to clear.", false)
+				return m, nil
+			}
+			m.marked = map[string]struct{}{}
+			m.rebuildTableRows()
+			m.setStatus("Cleared all marks.", false)
+			return m, nil
+
+		case key.Matches(msg, m.keys.KillMarked):
+			marked := m.markedListeners()
+			if len(marked) == 0 {
+				m.setStatus("No marked listeners.", true)
+				return m, nil
+			}
+			targets := uniqueTargets(marked)
+			m.confirm = confirmForMarked(targets, len(marked), syscall.SIGTERM)
+			return m, nil
+
+		case key.Matches(msg, m.keys.ForceKillMarked):
+			marked := m.markedListeners()
+			if len(marked) == 0 {
+				m.setStatus("No marked listeners.", true)
+				return m, nil
+			}
+			targets := uniqueTargets(marked)
+			m.confirm = confirmForMarked(targets, len(marked), syscall.SIGKILL)
+			return m, nil
 
 		case key.Matches(msg, m.keys.Kill):
 			l, ok := m.selectedListener()
@@ -244,7 +370,7 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, nil
 
 		case key.Matches(msg, m.keys.KillAll):
-			targets := uniqueTargets(m.listeners)
+			targets := uniqueTargets(m.listenersView)
 			if len(targets) == 0 {
 				m.setStatus("No safe listeners to kill.", true)
 				return m, nil
@@ -262,6 +388,7 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 		case key.Matches(msg, m.keys.Help):
 			m.help.ShowAll = !m.help.ShowAll
+			m.resizeTable()
 			return m, nil
 		}
 
@@ -285,9 +412,12 @@ func (m model) View() string {
 }
 
 func (m *model) resizeTable() {
-	headerH := 2
-	statusH := 1
-	footerH := 1
+	cols := listenerColumns(m.width)
+	m.table.SetColumns(cols)
+
+	headerH := lipgloss.Height(renderHeader(*m))
+	statusH := lipgloss.Height(renderStatus(*m))
+	footerH := lipgloss.Height(renderFooter(*m))
 	pad := 2 // some breathing room
 
 	h := m.height - headerH - statusH - footerH - pad
@@ -295,9 +425,6 @@ func (m *model) resizeTable() {
 		h = 3
 	}
 	m.table.SetHeight(h)
-
-	cols := listenerColumns(m.width)
-	m.table.SetColumns(cols)
 }
 
 func (m *model) setStatus(msg string, isErr bool) {
@@ -305,12 +432,54 @@ func (m *model) setStatus(msg string, isErr bool) {
 	m.statusIsErr = isErr
 }
 
+func (m *model) applyViewFilters(preserveKey string) {
+	m.listenersView = filterListeners(m.listenersAll, m.loopbackOnly, m.filterQuery, m.cmdlineCache)
+	m.rebuildTableRows()
+	m.restoreSelection(preserveKey)
+}
+
+func (m model) isMarked(listenerKey string) bool {
+	if listenerKey == "" {
+		return false
+	}
+	_, ok := m.marked[listenerKey]
+	return ok
+}
+
+func (m model) markedListeners() []Listener {
+	if len(m.marked) == 0 || len(m.listenersAll) == 0 {
+		return nil
+	}
+	out := make([]Listener, 0, len(m.marked))
+	for _, l := range m.listenersAll {
+		if m.isMarked(l.Key()) {
+			out = append(out, l)
+		}
+	}
+	return out
+}
+
+func (m *model) pruneMarks() {
+	if len(m.marked) == 0 {
+		return
+	}
+	present := make(map[string]struct{}, len(m.listenersAll))
+	for _, l := range m.listenersAll {
+		present[l.Key()] = struct{}{}
+	}
+	for k := range m.marked {
+		if _, ok := present[k]; !ok {
+			delete(m.marked, k)
+		}
+	}
+}
+
 func (m model) selectedListener() (Listener, bool) {
 	idx := m.table.Cursor()
-	if idx < 0 || idx >= len(m.listeners) {
+	if idx < 0 || idx >= len(m.listenersView) {
 		return Listener{}, false
 	}
-	return m.listeners[idx], true
+	return m.listenersView[idx], true
 }
 
 func (m model) selectedListenerKey() string {
@@ -325,7 +494,7 @@ func (m *model) restoreSelection(key string) {
 	if key == "" {
 		return
 	}
-	for i, l := range m.listeners {
+	for i, l := range m.listenersView {
 		if l.Key() == key {
 			m.table.SetCursor(i)
 			return
@@ -334,14 +503,19 @@ func (m *model) restoreSelection(key string) {
 }
 
 func (m *model) rebuildTableRows() {
-	rows := make([]table.Row, 0, len(m.listeners))
-	for _, l := range m.listeners {
+	rows := make([]table.Row, 0, len(m.listenersView))
+	for _, l := range m.listenersView {
+		sel := ""
+		if m.isMarked(l.Key()) {
+			sel = "✓"
+		}
 		addr := strings.Join(l.Addrs, ",")
 		cmdline := ""
 		if ent, ok := m.cmdlineCache[l.PID]; ok && ent.ok {
 			cmdline = ent.cmdline
 		}
 		rows = append(rows, table.Row{
+			sel,
 			strconv.Itoa(l.Port),
 			l.Command,
 			strconv.Itoa(l.PID),
@@ -367,7 +541,7 @@ func (m *model) rebuildTableRows() {
 
 func (m *model) issuePsForMissingPIDs() []tea.Cmd {
 	var cmds []tea.Cmd
-	for _, l := range m.listeners {
+	for _, l := range m.listenersAll {
 		if _, cached := m.cmdlineCache[l.PID]; cached {
 			continue
 		}
@@ -411,6 +585,27 @@ func confirmForAll(targets []KillTarget, sig syscall.Signal) confirmState {
 		body: fmt.Sprintf(
 			"This will send %s to %d process(es).\nOnly processes currently shown (already filtered) will be targeted.\n\nConfirm with y, cancel with n/esc.",
 			signalName(sig), len(targets),
+		),
+	}
+}
+
+func confirmForMarked(targets []KillTarget, markedListenerCount int, sig syscall.Signal) confirmState {
+	action := confirmKillMarked
+	title := "Kill marked"
+	if sig == syscall.SIGKILL {
+		action = confirmForceKillMarked
+		title = "Force kill marked"
+	}
+
+	return confirmState{
+		active:  true,
+		action:  action,
+		sig:     sig,
+		targets: targets,
+		title:   title,
+		body: fmt.Sprintf(
+			"This will send %s to %d process(es) across %d marked listener(s).\n\nConfirm with y, cancel with n/esc.",
+			signalName(sig), len(targets), markedListenerCount,
 		),
 	}
 }

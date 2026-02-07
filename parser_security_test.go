@@ -79,4 +79,3 @@ node      1111 alice   20u  IPv4 0x0000000000000000      0t0  TCP 127.0.0.1:3000
 		t.Fatalf("unexpected listener: %#v", got[0])
 	}
 }
-

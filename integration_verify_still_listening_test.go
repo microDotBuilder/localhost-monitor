@@ -65,4 +65,3 @@ func TestIntegration_VerifyStillListening_TracksListenerLifecycle(t *testing.T) 
 		t.Fatalf("expected verifyStillListening to refuse after close; lastErr=%v", lastErr)
 	}
 }
-

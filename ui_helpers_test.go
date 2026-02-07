@@ -6,24 +6,24 @@ import "testing"
 
 func TestListenerColumns_CmdlineHasMinimumWidth(t *testing.T) {
 	cols := listenerColumns(10) // extremely small
-	if len(cols) != 5 {
-		t.Fatalf("expected 5 columns, got %d", len(cols))
+	if len(cols) != 6 {
+		t.Fatalf("expected 6 columns, got %d", len(cols))
 	}
-	if cols[4].Title != "Cmdline" {
-		t.Fatalf("expected last column to be Cmdline, got %q", cols[4].Title)
+	if cols[5].Title != "Cmdline" {
+		t.Fatalf("expected last column to be Cmdline, got %q", cols[5].Title)
 	}
-	if cols[4].Width < 20 {
-		t.Fatalf("expected cmdline width >= 20, got %d", cols[4].Width)
+	if cols[5].Width < 20 {
+		t.Fatalf("expected cmdline width >= 20, got %d", cols[5].Width)
 	}
 }
 
 func TestListenerColumns_DefaultsWidthWhenNonPositive(t *testing.T) {
 	cols := listenerColumns(0)
-	if len(cols) != 5 {
-		t.Fatalf("expected 5 columns, got %d", len(cols))
+	if len(cols) != 6 {
+		t.Fatalf("expected 6 columns, got %d", len(cols))
 	}
-	if cols[4].Width < 20 {
-		t.Fatalf("expected cmdline width >= 20, got %d", cols[4].Width)
+	if cols[5].Width < 20 {
+		t.Fatalf("expected cmdline width >= 20, got %d", cols[5].Width)
 	}
 }
 
@@ -41,4 +41,3 @@ func TestTruncateLine(t *testing.T) {
 		t.Fatalf("expected truncation to 'ab…', got %q", got)
 	}
 }
-
